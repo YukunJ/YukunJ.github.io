@@ -29,6 +29,75 @@ The underlying hardware guarantees that the comparison and conditional update ha
 
 Simple as it looks, CAS unlocks a whole universe of amazing programming techniques.
 
+**A Naive Lock-free Stack Implementation**
+
+Let's start with the simplest lock-free data structure - Treiber Stack. Being a Last-In-First-Out data structure, the only across thread synchronization point is the head of the stack. Internally we will use a linked list to simulate the stack.
+
+
+The interface is as simple as the following: only 2 public APIs `push` and `pop`.
+
+```cpp
+template<typename T>
+class LockfreeStack {
+  public:
+    struct Node {
+        T value_;
+        Node* next_;
+        explicit Node(const T& value): value_(value), next_(nullptr) {}
+    };
+    LockfreeStack(): head_(nullptr) {}
+    void push(const T& value);
+    std::optional<T> pop(void);
+
+  private:
+    std::atomic<Node*> head_ = nullptr;
+};
+```
+
+`push` implementation: it creates a new node and links its `.next_` to the old head. Then it attempts to swap the new head to be the stack's head. It's done in a CAS loop in case another thread updates the `head_` while we are attempting to swap the new node to be the head.
+
+```cpp
+template<typename T>
+void LockfreeStack<T>::push(const T& value) {
+    Node *new_node = new Node(value);
+    Node *old_head = head_.load(std::memory_order_relaxed);
+    do {
+        new_node->next_ = old_head;
+    } while(!head_.compare_exchange_weak(old_head, new_node, std::memory_order_release, std::memory_order_relaxed));
+}
+```
+
+`pop` implementation: It grabs the current head and replace the stack's head with its next node. Once it's swapped successfully, It might be tempting to assume that it now has exclusive ownership of the `old_head` and can safely read and delete it.
+
+```cpp
+template<typename T>
+std::optional<T> LockfreeStack<T>::pop(void) {
+    Node *old_head = head_.load(std::memory_order_acquire);
+    while (old_head) {
+        Node *new_head = old_head->next_;
+        if (head_.compare_exchange_weak(old_head, new_head, std::memory_order_release, std::memory_order_acquire)) {
+            T to_ret = std::move(old_head->value_);
+            // 2 subtle problems here
+
+            // ABA: if another thread pops out both old_head and new_head, and re-push in a third node of the same address as old_head
+            // the CAS will succeed with the head being `new_head`, an already freed node.
+
+            // Memory Reclamation: cannot really delete old_head here, in case another poping thread still holds a reference to old_head
+            // when it access old_head->next_ it is UB use-after-free
+            delete old_head;
+            return to_ret;
+        }
+    }
+    return std::nullopt;
+}
+```
+
+I recalled at first glance, the implementation looked perfect fine to me. However, as the comments point out, there are 2 severe problems in the code: ABA and Memory Reclamation. Let's use some illurations to walk through.
+
+
+
 **Reference**
 
-+ 
++ [C11 Lock-free Stack](https://nullprogram.com/blog/2014/09/02/)
++ [The ABA Problem Cost Us $50K: A Cautionary Tale](https://hftuniversity.com/post/the-aba-problem-cost-us-50k-a-cautionary)
++ [Lock-Free Programming Basics](https://awesome-embedded-learning-studio.github.io/Tutorial_AwesomeModernCPP/en/vol5-concurrency/ch04-concurrent-data-structures/03-lock-free-basics)
