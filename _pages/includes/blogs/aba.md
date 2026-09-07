@@ -9,7 +9,9 @@ In this blog, we will talk about lock-free programming and its notorious **ABA**
 
 We will start with a brief introduction of lock-free programming and its core **Compare-And-Swap** (CAS) mechanism, followed by a naive implementation of lock-free stack illustrating the ABA and Memory Reclamation problems. Then we will explore three approaches: **Tagged Pointer**, **Hazard Pointer** and **Epoch-Based Reclamation**.
 
-**What is lock-free**
+---
+
+## What is lock-free
 
 Unlike traditional concurrent data structures and algorithms that use mutexes to protect critical sections, lock-free algorithms do not rely on explicit locks to coordinate access between threads.
 
@@ -29,7 +31,9 @@ The underlying hardware guarantees that the comparison and conditional update ha
 
 Simple as it looks, CAS unlocks a whole universe of amazing programming techniques.
 
-**A Naive Lock-free Stack Implementation**
+---
+
+## A Naive Lock-free Stack Implementation
 
 Let's start with the simplest lock-free data structure - Treiber Stack. Being a Last-In-First-Out data structure, the only across thread synchronization point is the head of the stack. Internally we will use a linked list to simulate the stack.
 
@@ -94,7 +98,44 @@ std::optional<T> LockfreeStack<T>::pop(void) {
 
 I recalled at first glance, the implementation looked perfect fine to me. However, as the comments point out, there are 2 severe problems in the code: ABA and Memory Reclamation. Let's use some illurations to walk through.
 
+Assume at some point the stack is as follows:
 
+head: A (address 0x100) -> B (address 0x200) -> C (address 0x300)
+
+**ABA example**:
+
+| **Time** |                     **Thread A**                     |         **Thread B**         |
+|:--------:|:----------------------------------------------------:|:----------------------------:|
+| t1       | Enter pop()                                          |                              |
+| t2       | old_head =  A (0x100)                                |                              |
+| t3       | new_head = B (0x200)                                 |                              |
+| t4       |                                                      | pop A (0x100)                |
+| t5       |                                                      | pop B (0x200)                |
+| t6       |                                                      | push X (reuse address 0x100) |
+| t7       | CAS(expected=0x100, new_value=0x200) succeed         |                              |
+| t8       | Now the stack head points to already-freed B (0x200) |                              |
+
+The tricky part is at `t6` it's possible for Thread B to allocate and push a new node **X** at the same address `0x100`. Once Thread A resumes, its CAS believes the head is unchanged and successully swap the already-freed B to be the stack head, which corrupts the full data structure.
+
+**Memory Reclamation example**:
+
+Using a similar sequence of events, we could also identify the memory reclamation problem.
+
+| **Time** |                     **Thread A**                     |         **Thread B**         |
+|:--------:|:----------------------------------------------------:|:----------------------------:|
+| t1       | Enter pop()                                          |                              |
+| t2       | old_head =  A (0x100)                                |                              |
+| t3       |                                                      | pop A (0x100)                |
+| t4       | new_head = B (0x200)  (access old_head->next_)       |                              |
+
+At `t4` it's invalid to access `old_head->next_` since in t3 Thread B have popped and deallocated the node.
+
+---
+
+## Tagged Pointer
+
+
+---
 
 **Reference**
 
