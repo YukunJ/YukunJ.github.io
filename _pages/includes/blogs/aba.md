@@ -134,6 +134,73 @@ At `t4` it's invalid to access `old_head->next_` since in t3 Thread B have poppe
 
 ## Tagged Pointer
 
+The first approach we will look at is **Tagged Pointer** approach, which only solves the ABA problem but not memory reclamation problem. 
+
+Recall the essence of why ABA program occurs is, the CAS only compares the current value of `head_` with the expected value we previously observed. With a plain `Node*`, that value is just the node's address. However that alone doesn't guarantee `head_`'s content has not changed during the course of parallel operations on our stack. Modern memory allocator is free to re-allocate a recently-deallocated memory chunk again. 
+
+Built along this insight, Tagged Pointer approach associates each `Node *` with a version number, making the combined (Node*, version) pair 16 bytes. The CAS now compares and updates the entire `(Node*, version)` pair atomically. So that, in our ABA example even if thread B newly allocated head `X` reuses the old `A`'s address `0x100`, it will have a different version number to fail the CAS in thread A.
+
+Implementation-wise we change the declaration to be as follows:
+
+```cpp
+    struct alignas(16) TaggedPointer {
+      Node *node_;
+      int64_t tag_;
+      explicit TaggedPointer(Node *node, int64_t tag = 0): node_(node), tag_(tag) {}
+    };
+
+  private:
+    std::atomic<TaggedPointer> head_ = nullptr;
+```
+
+In both `push` and `pop`, the CAS operations are conducted on the 16 bytes address + tag atomically. And `push()` will increment the tag versioning for the new head.
+
+```cpp
+template<typename T>
+void LockfreeStack<T>::push(const T& value) {
+    Node *new_node = new Node(value);
+    TaggedPointer old_head = head_.load(std::memory_order_relaxed);
+    do {
+        new_node->next_ = old_head.node_;
+    } while(!head_.compare_exchange_weak(old_head, TaggedPointer(new_node, old_head.tag_+1), std::memory_order_release, std::memory_order_relaxed));
+}
+
+template<typename T>
+std::optional<T> LockfreeStack<T>::pop(void) {
+    TaggedPointer old_head = head_.load(std::memory_order_acquire);
+    while (old_head.node_) {
+        Node *next_node = old_head.node_->next_;
+        if (head_.compare_exchange_weak(old_head, TaggedPointer(next_node, old_head.tag_+1), std::memory_order_release, std::memory_order_acquire)) {
+            T to_ret = std::move(old_head.node_->value_);
+            // still cannot delete old_head here in case other thread is holding a reference to it
+            return to_ret;
+        }
+    }
+    return std::nullopt;
+}
+```
+
+On x86-64 systems that support **CMPXCHG16B**, GCC can implement this 128-bit CAS using the hardware `lock cmpxchg16b` instruction. With GCC, `-mcx16` enables use of the instruction where supported. `libatomic.so` will eventually dispatch the 128-bit CAS to the right underlying instructions.
+
+```
+$ objdump -d build/lockfree_stack_tagged_pointer
+...
+00000000000175f0 <_ZN13LockfreeStackIlE4pushERKlm>:
+...
+   1765c:	e8 cf ba fe ff       	call   3130 <__atomic_compare_exchange_16@plt>
+
+$ objdump -d /lib/x86_64-linux-gnu/libatomic.so.1 | grep cmpxchg16b
+...
+4205: f0 48 0f c7 0f    lock cmpxchg16b (%rdi)
+```
+
+
+With a sufficiently large version counter (`int64_t`), the Tagged Pointer approach prevents the classic ABA problem by making a recycled address distinguishable from its previous incarnation. However, as the comment points out, we still cannot safely `free` the `old_head` in the `pop()` function in case another thread is still holding a reference to it.
+
+---
+
+## Hazard Pointer
+
 
 ---
 
