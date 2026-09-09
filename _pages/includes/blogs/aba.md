@@ -201,6 +201,85 @@ With a sufficiently large version counter (`int64_t`), the Tagged Pointer approa
 
 ## Hazard Pointer
 
+The second approach is **Hazard Pointer** approach, which addresses both the ABA problem and the Memory Reclamation problem. On a high level, this approach makes the explicit communications between threads on "**I am about to access/accessing this Node now, please don't deallocate it**" and defer the deallocation until no thread has the node protected by a hazard pointer.
+
+Data structure-wise, each thread is equipped with a thread-local storage for the nodes that's retired but cannot immediately deallocate. And `retire_node` will try to deallocate nodes periodically. 
+
+```cpp
+  private:
+    void retire_node(Node* node) {
+      retired_nodes_.push_back(node);
+      if (retired_nodes_.size() >= kMaxThreads) {
+        std::vector<Node*> new_retired_nodes;
+        new_retired_nodes.reserve(kMaxThreads);
+        for (Node* node: retired_nodes_) {
+          bool can_delete = true;
+          for (size_t i = 0; i < kMaxThreads; ++i) {
+            if (hazard_pointers_[i].ptr_.load(std::memory_order_seq_cst) == node) {
+              can_delete = false;
+              break;
+            }
+          }
+          if (can_delete) {
+            delete node;
+          } else {
+            new_retired_nodes.push_back(node);
+          }
+        }
+        retired_nodes_.swap(new_retired_nodes);
+      }
+    }
+
+    std::atomic<Node*> head_ = nullptr;
+    struct alignas(kCacheLineSize) HazardPointer { std::atomic<Node*> ptr_{nullptr};} hazard_pointers_[kMaxThreads];
+    static thread_local std::vector<Node*> retired_nodes_;
+```
+
+`push()` remains unchanged and the `pop()` changes to
+
+```cpp
+template<typename T>
+std::optional<T> LockfreeStack<T>::pop() {
+    size_t thread_id = get_thread_id();
+    Node *old_head;
+
+    while (true) {
+        old_head = head_.load(std::memory_order_acquire);
+        if (!old_head) {
+            return std::nullopt;
+        }
+        hazard_pointers_[thread_id].ptr_.store(old_head, std::memory_order_seq_cst);
+        if (old_head != head_.load(std::memory_order_seq_cst)) {
+            // ensure between we load the head and publish the hazard pointer, the head has not changed
+            continue;
+        }
+
+        Node *next_node = old_head->next_;
+        // important to use seq_cst here for the success publish case
+        // to let the unlink participate in the global ordering of
+        // hazard pointer publication and re-verify 
+        if (head_.compare_exchange_weak(old_head, next_node, std::memory_order_seq_cst, std::memory_order_acquire)) {
+            T to_ret = std::move(old_head->value_);
+            hazard_pointers_[thread_id].ptr_.store(nullptr, std::memory_order_seq_cst);
+            retire_node(old_head);
+            return to_ret;
+        }
+        // don't bother to clean up the hazard pointer here since we will overwrite it in the next iteration anyway
+    }
+}
+```
+
+One point worth highlighting is there exists a dangerous window in `pop` between 
++ a thread load head via `old_head = head_.load(std::memory_order_acquire);` 
++ subsequently publish its hazard pointer via `hazard_pointers_[thread_id].ptr_.store(old_head, std::memory_order_seq_cst);`. 
+
+That's why the validation step exists to ensure no other thread updated the head in the middle of these 2 operations.
+
+For simplicity, this implementation uses `std::memory_order_seq_cst` for the hazard-pointer publication,validation, unlink CAS, and reclamation scan. This gives all participating operations a single global ordering. This makes it easier to reason about the critical ordering between hazard pointer publication, head validation, node unlinking, and reclamation. More optimized Hazard Pointer implementations can use weaker memory orders, but the ordering requirements are considerably more subtle.
+
+---
+
+## Epoch-Based Reclamation
 
 ---
 
