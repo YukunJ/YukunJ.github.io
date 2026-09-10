@@ -281,6 +281,82 @@ For simplicity, this implementation uses `std::memory_order_seq_cst` for the haz
 
 ## Epoch-Based Reclamation
 
+In Epoch-Based Reclamation, each participating thread announces the epoch in which it is currently operating. A retired node is associated with the epoch in which it was removed, and reclamation is deferred until no active thread can still be operating in that epoch or an earlier one. I tend to think of EBR as a coarser-grained form of Hazard Pointer.
+
+Concretely, we design such a data structure:
+
+```cpp
+  private:
+    class EpochManager {
+        friend class LockfreeStack<T>;
+        struct Guard {
+            Guard(EpochManager& manager): manager_(manager) {
+                size_t thread_id = get_thread_id();
+                while (true) {
+                    epoch_ = manager_.global_epoch_.load(std::memory_order_seq_cst);
+                    manager_.thread_epochs_[thread_id_].epoch_.store(epoch_, std::memory_order_seq_cst);
+                    // validation
+                    if (epoch_ == manager_.global_epoch_.load(std::memory_order_seq_cst)) {
+                        break;
+                    }
+                }
+            }
+
+            ~Guard() noexcept {
+                manager_.thread_epochs_[get_thread_id();].epoch_.store(UINT64_MAX, std::memory_order_seq_cst);
+            }
+            EpochManager& manager_;
+            uint64_t epoch_;
+        };
+
+        // method   
+        void retire_node(Node* node) {
+            retired_nodes_.push_back({global_epoch_.load(std::memory_order_seq_cst), node});
+            if (retired_nodes_.size() >= kMaxThreads) {
+                // find the current global epoch and advance it
+                global_epoch_.fetch_add(1, std::memory_order_seq_cst);
+                // find min_epoch across threads
+                uint64_t min_epoch = UINT64_MAX;
+                for (size_t i = 0; i < kMaxThreads; ++i) {
+                    uint64_t thread_epoch = thread_epochs_[i].epoch_.load(std::memory_order_seq_cst);
+                    if (thread_epoch < min_epoch) {
+                        min_epoch = thread_epoch;
+                    }
+                }
+                // retire any old epoch nodes
+                std::erase_if(retired_nodes_, [min_epoch](const auto& p) {
+                    if (p.first < min_epoch) {
+                        delete p.second;
+                        return true;
+                    }
+                    return false;
+                });
+            }
+        }
+
+        // data
+        struct alignas(64) ThreadEpoch {
+            std::atomic<uint64_t> epoch_{UINT64_MAX};
+        } thread_epochs_[kMaxThreads];
+        std::atomic<uint64_t> global_epoch_{2};
+        thread_local static std::vector<std::pair<uint64_t, Node*>> retired_nodes_;
+    } epoch_manager_;
+```
+
+Notice we use a similar publish-and-verify approach in `Guard` when publishing epoch number, the same approach as we did in Hazard Pointer publication.
+
+To enable and use Epoch-Based Reclamation, we just need to initiate a guard at the beginning of `pop` to have it publish the epoch number for this thread and its destructor to claw back the epoch number.
+
+```cpp
+template<typename T>
+std::optional<T> LockfreeStack<T>::pop(size_t thread_id) {
+    typename LockfreeStack<T>::EpochManager::Guard guard(epoch_manager_);
+    ... // the rest code as usual
+}
+```
+
+All the sample codes are available [here](https://github.com/YukunJ/Teach-Myself-CPP/tree/main/ABA-Memory-Reclamation-Problem/src) for further reference.
+
 ---
 
 **Reference**
