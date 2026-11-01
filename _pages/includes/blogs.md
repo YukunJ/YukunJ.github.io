@@ -25,3 +25,5 @@
 ### Performance Engineering
 
 + [Top-down Microarchitecture Analysis & Optimization](/blogs/tma)
+
++ [Four Ways a Packet Moves: DMA, Express and CTPIO with `ef_vi`](/blogs/ef_vi)
