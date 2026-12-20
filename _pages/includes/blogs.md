@@ -1,8 +1,10 @@
 # Blogs
 
-### Market News
+### Algorithm
 
-+ [Jane Street Manipulated India Market and Got Barred](/blogs/js_india)
++ [ABA & Memory Reclamation in Lock-Free Programming](/blogs/aba)
+
++ [Reservoir Random Sampling](/blogs/reservoir_sampling)
 
 ### Computer System
 
@@ -16,14 +18,16 @@
 
 + [Linux 0.11 Source Reading](/blogs/linux_source_reading)
 
-### Algorithm
+### Market News
 
-+ [ABA & Memory Reclamation in Lock-Free Programming](/blogs/aba)
-
-+ [Reservoir Random Sampling](/blogs/reservoir_sampling)
++ [Jane Street Manipulated India Market and Got Barred](/blogs/js_india)
 
 ### Performance Engineering
 
 + [Top-down Microarchitecture Analysis & Optimization](/blogs/tma)
 
 + [Four Ways a Packet Moves: DMA, Express and CTPIO with `ef_vi`](/blogs/ef_vi)
+
+### Self Reflection
+
++ [Attitudes towards AI - at YOE of 2026](/blogs/ai_reflect)
